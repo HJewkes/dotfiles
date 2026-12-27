@@ -10,6 +10,7 @@ H="$TMP/home"
 WORK="$TMP/work/repo"
 UUID=11111111-2222-3333-4444-555555555555
 OTHER=99999999-2222-3333-4444-555555555555
+NEW=00000000-2222-3333-4444-555555555555
 NL=$'\n'
 printf '#!/bin/sh\necho "${CLAUDE_CONFIG_DIR-unset}"\nfor a; do echo "arg:$a"; done\n' > "$TMP/real"
 chmod +x "$TMP/real"
@@ -79,8 +80,14 @@ done
 transcript default some-project $OTHER
 launch --resume $OTHER
 check "a session of the default account stays there" 'falls_back'
-launch --resume 00000000-2222-3333-4444-555555555555
-check "an unknown uuid falls back" 'falls_back'
+launch --resume $NEW
+check "an unknown resume uuid falls back" 'falls_back'
+for args in "--session-id $NEW" "--session-id=$NEW" "-p hello --session-id $NEW"; do
+    launch ${=args}
+    check "a session id with no transcript is a new session: ${args//$NEW/<uuid>}" 'picks alpha'
+done
+launch --bg --session-id $NEW
+check "a new session id does not override --bg" 'falls_back'
 launch --resume
 check "the bare resume picker falls back" 'falls_back'
 launch --resume '*'
@@ -141,9 +148,12 @@ check "another dir on the default login has the 80% limit too" 'picks alpha'
 usage default 79; usage twin 79; launch
 check "the default account under 80% can win" 'falls_back'
 
+reset_home; usage alpha 0 30; usage beta 0 10; launch
+check "two accounts at 0% are split by lower five_hour" 'picks beta'
+usage beta 0 30; launch
+check "two accounts equal in both windows are split by name" 'picks alpha'
+
 echo "# 5. Fallback"
-reset_home; usage beta 20; launch
-check "a tie falls back" 'falls_back'
 reset_home; echo '{broken' > "$(usage_file alpha)"; launch
 check "a malformed usage file disqualifies its account" 'picks beta'
 for name in default alpha beta; do chmod 000 "$(usage_file $name)"; done; launch
@@ -170,10 +180,22 @@ check "arguments pass through and nothing else is printed" \
 echo "# 6. Trust"
 states() { cat "$H/.claude.json" "$H"/.claude-profiles/*/.claude.json | cksum; }
 reset_home; untrust alpha; before=$(states); launch
-check "an untrusting pick yields to a trusting default" 'falls_back'
+check "the best trusting account beats a lower untrusting one" 'picks beta'
 check "no .claude.json is written" '[[ $before == "$(states)" ]]'
-untrust default; launch
-check "the pick stands when the default does not trust either" 'picks alpha'
+untrust beta; launch
+check "a trusting default under 80% beats untrusting picks" 'falls_back'
+usage default 85; launch
+check "an untrusted pick beats a trusting default at 85%" 'picks alpha'
+usage default 50 100; launch
+check "an untrusted pick beats a trusting default with a full five_hour window" 'picks alpha'
+usage default 50 0 1000; launch
+check "an untrusted pick beats a trusting default with a stale reading" 'picks alpha'
+rotation '{"ceilingPct": 30}'; usage default 50; launch
+check "a trusting default over a lower ceiling still spares the prompt" 'falls_back'
+rotation '{"ceilingPct": 90}'; untrust default; launch
+check "the best pick stands when no account trusts the directory" 'picks alpha'
+reset_home; account twin id-alpha; usage twin 20; untrust alpha; launch
+check "a login is launched from its dir that trusts the directory" 'picks twin'
 reset_home; CWD="$WORK/sub" launch
 check "trust in a parent directory counts" 'picks alpha'
 

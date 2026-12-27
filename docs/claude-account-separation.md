@@ -65,13 +65,17 @@ With `auto` as the profile name, the shim chooses at each launch:
   windows under agent-chat's `accountRotation.ceilingPct` (90 when unset) and not in
   its `exclude` list. Dirs that share a login count once. The default account's
   login is never picked at 80% weekly use or more, because it has paid overage.
-- **Resume, `--continue` or `--session-id`:** the account holding the transcript.
+  Equal accounts are split by lower `five_hour` use, then by profile name.
+- **Resume, `--continue`, or a `--session-id` that has a transcript:** the account
+  holding the transcript. A `--session-id` without one is a new session.
 - **Everything else:** `~/.claude`. That covers account and install commands, the bare
-  resume picker, an unknown session id, `--bg`, `--cloud`, `--teleport`, `--from-pr`,
-  a tie, and any case where no account qualifies.
+  resume picker, an unknown resume id, `--bg`, `--cloud`, `--teleport`, `--from-pr`,
+  unreadable data, and any case where no account qualifies.
 
-If the pick does not trust the current directory and `~/.claude` does, the launch
-uses `~/.claude`. The shim only reads files and never writes to a `.claude.json`.
+Accounts that trust the current directory come first. If none of them qualifies,
+`~/.claude` is used when it trusts the directory and a fresh reading puts it under 80%
+weekly use and under the `five_hour` ceiling. Otherwise the best account is used and
+claude shows its trust prompt. The shim never writes to a `.claude.json`.
 
 Usage comes from `status-cache/sessions/usage-poll.json` in each config dir, written
 by the `anthropic-account` poller. A reading over 15 minutes old is ignored, so a

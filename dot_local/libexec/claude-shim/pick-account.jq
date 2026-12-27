@@ -1,5 +1,6 @@
-# Prints the config dir of the logged-in account with the lowest fresh seven_day use.
-# Prints nothing when the default account should be used. Account 0 is ~/.claude.
+# Prints the config dir of the logged-in account with the lowest fresh seven_day use,
+# preferring accounts that trust the current directory.
+# Prints nothing when no account qualifies. Account 0 is ~/.claude.
 
 def MAX_AGE_SECONDS: 900;
 def CLOCK_SKEW_SECONDS: 60;
@@ -56,19 +57,30 @@ def rotation:
 
 def excluded($names): .name as $name | .dir as $dir | any($names[]; . == $name or . == $dir);
 
-# One candidate per login: its freshest reading, under its first usable dir.
+# One candidate per login: its freshest reading, under its first usable dir, trusting dirs first.
 def candidate($rotation):
   (if any(.[]; .index == 0) then [$rotation.ceiling, OVERAGE_CEILING_PCT] | min
    else $rotation.ceiling end) as $ceiling
   | (map(.reading | values) | min_by(.age)) as $reading
-  | (map(select(.logged_in and (excluded($rotation.exclude) | not))) | first) as $account
+  | (map(select(.logged_in and (excluded($rotation.exclude) | not))) | sort_by(.trusted | not) | first) as $account
   | select($account != null and $reading != null)
   | select($reading.seven_day < $ceiling and $reading.five_hour < $ceiling)
-  | $account + { seven_day: $reading.seven_day };
+  | $account + { seven_day: $reading.seven_day, five_hour: $reading.five_hour };
+
+# The default account may spare the person a trust prompt even past a lower ceiling or an
+# exclusion, but never at the price of overage in either window.
+def default_without_overage($ceiling):
+  map(select(any(.[]; .index == 0)))
+  | first
+  | values
+  | (map(.reading | values) | min_by(.age) | values) as $reading
+  | select($reading.seven_day < OVERAGE_CEILING_PCT and $reading.five_hour < $ceiling)
+  | .[]
+  | select(.index == 0 and .logged_in and .trusted);
 
 $ARGS.named as $in
 | ($in.config | rotation) as $rotation
-| ($in.state0 | document) as $default_state
+| ($in.state0 | document) as $default_must_parse
 | [ range($in.count) as $i
     | ($in["state\($i)"] | document_or_empty) as $state
     | $in["dir\($i)"] as $dir
@@ -82,11 +94,12 @@ $ARGS.named as $in
         reading: ([$in["usage\($i)"] | fresh_reading] | first)
       }
     | select(.identity != null) ]
-| group_by(.identity)
-| map(candidate($rotation))
-| (map(.seven_day) | min) as $lowest
-| map(select(.seven_day == $lowest))
-| select(length == 1)
-| first
-| select(.trusted or ($default_state | trusts($in.cwd) | not))
+| group_by(.identity) as $logins
+| ($logins | map(candidate($rotation)) | sort_by([.seven_day, .five_hour, .name])) as $ranked
+| select($ranked != [])
+| first(
+    ($ranked[] | select(.trusted)),
+    ($logins | default_without_overage($rotation.ceiling)),
+    $ranked[0]
+  )
 | .dir

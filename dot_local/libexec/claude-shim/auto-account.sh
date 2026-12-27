@@ -21,7 +21,7 @@ is_account_command() {
   return 1
 }
 
-# Sets LAUNCH_KIND (resume, continue, session-id, fallback or pick) and SESSION_ID.
+# Sets LAUNCH_KIND (resume, continue, fallback or pick) and SESSION_ID.
 # A resume outranks the rest wherever it sits: its transcript lives in one account.
 classify_launch() {
   LAUNCH_KIND=pick SESSION_ID=
@@ -32,11 +32,8 @@ classify_launch() {
       --resume=*) LAUNCH_KIND=resume SESSION_ID=${1#*=}; return ;;
       -r?*) LAUNCH_KIND=resume SESSION_ID=${1#-r}; return ;;
       -c|-cp|-pc|--continue) LAUNCH_KIND=continue ;;
-      --session-id|--session-id=*)
-        if [[ "$LAUNCH_KIND" != continue ]]; then
-          LAUNCH_KIND=session-id SESSION_ID=${2:-}
-          [[ "$1" == *=* ]] && SESSION_ID=${1#*=}
-        fi ;;
+      --session-id) SESSION_ID=${2:-} ;;
+      --session-id=*) SESSION_ID=${1#*=} ;;
       -h|--help|-v|--version|--bg|--background|--cloud|--cloud=*|--from-pr|--from-pr=*|--teleport|--teleport=*)
         [[ "$LAUNCH_KIND" == pick ]] && LAUNCH_KIND=fallback ;;
       *) [[ "$LAUNCH_KIND" == pick ]] && is_account_command "$1" && LAUNCH_KIND=fallback ;;
@@ -108,9 +105,10 @@ auto_config_dir() {
   classify_launch "$@"
   list_config_dirs
   case "$LAUNCH_KIND" in
-    resume|session-id) dir=$(session_dir "$SESSION_ID") ;;
     continue) dir=$(continue_dir) ;;
-    pick) dir=$(pick_dir) ;;
+    *) dir=$(session_dir "$SESSION_ID") ;;
   esac
+  # A --session-id with no transcript names a new session, so it still gets a pick.
+  [[ -z "$dir" && "$LAUNCH_KIND" == pick ]] && dir=$(pick_dir)
   [[ "$dir" == "$AUTO_DEFAULT_DIR" ]] || printf '%s\n' "$dir"
 }
