@@ -42,7 +42,8 @@ per shell, but the baseline file is not read at launch.
 Precedence, highest first:
 
 1. `CLAUDE_CONFIG_DIR` already set — `aw` sets it from an initiative's brief.
-2. `CLAUDE_DEFAULT_PROFILE` in the environment; `default` means `~/.claude`.
+2. `CLAUDE_DEFAULT_PROFILE` in the environment; `default` means `~/.claude`
+   and `auto` picks an account (below).
 3. The baseline file.
 4. `~/.claude`.
 
@@ -53,7 +54,31 @@ claude-profile                    # effective profile for this shell
 claude-profile baseline           # show the machine-wide baseline
 claude-profile baseline default   # revert after the weekly reset
 claude-profile default            # pin just this shell to ~/.claude
+claude-profile baseline auto      # pick an account at each launch
 ```
+
+#### The `auto` profile
+
+With `auto` as the profile name, the shim chooses at each launch:
+
+- **New session:** the logged-in account with the lowest `seven_day` use, with both
+  windows under agent-chat's `accountRotation.ceilingPct` (90 when unset) and not in
+  its `exclude` list. Dirs that share a login count once. The default account's
+  login is never picked at 80% weekly use or more, because it has paid overage.
+- **Resume, `--continue` or `--session-id`:** the account holding the transcript.
+- **Everything else:** `~/.claude`. That covers account and install commands, the bare
+  resume picker, an unknown session id, `--bg`, `--cloud`, `--teleport`, `--from-pr`,
+  a tie, and any case where no account qualifies.
+
+If the pick does not trust the current directory and `~/.claude` does, the launch
+uses `~/.claude`. The shim only reads files and never writes to a `.claude.json`.
+
+Usage comes from `status-cache/sessions/usage-poll.json` in each config dir, written
+by the `anthropic-account` poller. A reading over 15 minutes old is ignored, so a
+machine without that poller always gets `~/.claude`.
+
+A program that unsets `CLAUDE_CONFIG_DIR` to mean the default account must also set
+`CLAUDE_DEFAULT_PROFILE=default`, or `auto` applies to its launch.
 
 #### Why a shim and not a shell export
 

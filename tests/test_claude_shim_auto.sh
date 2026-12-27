@@ -86,12 +86,14 @@ check "the bare resume picker falls back" 'falls_back'
 launch --resume '*'
 check "a resume by name falls back" 'falls_back'
 KEY=${WORK//[^a-zA-Z0-9]/-}
-transcript alpha $KEY $UUID; transcript default $KEY $UUID; transcript beta $KEY $OTHER
-touch -t 202001010000 "$(dir_of alpha)/projects/$KEY/$UUID.jsonl" "$(dir_of default)/projects/$KEY/$UUID.jsonl"
+transcript alpha $KEY $OTHER; transcript default $KEY $UUID; transcript beta $KEY $UUID
+touch -t 202001010000 "$(dir_of beta)/projects/$KEY/$UUID.jsonl" "$(dir_of default)/projects/$KEY/$UUID.jsonl"
 for flag in --continue -c -pc; do
     launch $flag
-    check "$flag uses the newest transcript of this directory" 'picks beta'
+    check "$flag uses the newest transcript of this directory" 'picks alpha'
 done
+launch mcp add server -- tool -c file
+check "a -c that belongs to a command's own arguments is not a resume" 'falls_back'
 CWD="$WORK/sub" launch --continue
 check "--continue with no transcript here falls back" 'falls_back'
 
