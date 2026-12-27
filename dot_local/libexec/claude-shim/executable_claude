@@ -13,6 +13,9 @@
 #   3. ~/.config/claude/default-profile — the machine-wide baseline, one name per file
 #   4. nothing                          — ~/.claude
 #
+# The profile name `auto` picks the logged-in account with the most weekly headroom
+# for a new session and keeps a resumed one on its own account; see auto-account.sh.
+#
 # CLAUDE_SHIM_REAL overrides the binary to exec; it exists so tests can stub it.
 set -u
 
@@ -41,11 +44,27 @@ resolve_profile() {
   [[ -r "$file" ]] && head -n1 "$file" | tr -d '[:space:]'
 }
 
+# In a subshell with stderr dropped, so no failure here can stop or clutter a launch.
+auto_dir() (
+  exec 2>/dev/null
+  lib=$(dirname "$(shim_path)")/auto-account.sh
+  [[ -r "$lib" ]] && . "$lib" && auto_config_dir "$@"
+)
+
+apply_auto() {
+  local dir
+  dir=$(auto_dir "$@")
+  [[ -n "$dir" && -d "$dir" ]] && export CLAUDE_CONFIG_DIR="$dir"
+}
+
 apply_baseline() {
   [[ -n "${CLAUDE_CONFIG_DIR:-}" ]] && return
   local profile dir
   profile=$(resolve_profile)
-  case "$profile" in ""|default) return ;; esac
+  case "$profile" in
+    ""|default) return ;;
+    auto) apply_auto "$@"; return ;;
+  esac
 
   # Joined onto the profile root, so it must stay a bare directory name.
   if [[ ! "$profile" =~ ^[A-Za-z0-9._-]+$ || "$profile" == "." || "$profile" == ".." ]]; then
@@ -61,5 +80,5 @@ apply_baseline() {
 }
 
 real=$(find_real) || { echo "claude-shim: no real claude binary found on PATH" >&2; exit 127; }
-apply_baseline
+apply_baseline "$@"
 exec "$real" "$@"
