@@ -15,7 +15,8 @@ min_age_hours = 24
 verb = "reset-failed"
 
 [[exclude]]
-pattern = '^(?!run-|app-org\.chromium\.Chromium-)'
+# Only the names systemd-run and Chromium generate themselves are not "named".
+pattern = '^(?!(run-(p\d+-i\d+|u\d+|r[0-9a-f]{32})\.[a-z]+|app-org\.chromium\.Chromium-\d+\.scope)$)'
 transient = true
 reason = "a one-off that somebody named; its owner decides"
 review = 2027-03-01

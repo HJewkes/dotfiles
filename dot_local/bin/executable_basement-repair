@@ -22,29 +22,30 @@ CGROUP_ROOT = Path(os.environ.get("BASEMENT_REPAIR_CGROUP_ROOT", "/sys/fs/cgroup
 PROPERTIES = "Id,ActiveState,Transient,ControlGroup,StateChangeTimestamp"
 # The state change is stamped in whole seconds, just after the lines that explain it.
 JOURNAL_MARGIN_SECONDS = 5
+COMMAND_TIMEOUT_SECONDS = 20
+LOG_MAX_BYTES = 1_000_000
+EXAMPLES_PER_RECIPE = 5
 
 
 def output(*command):
     return subprocess.run(command, capture_output=True, text=True, errors="replace",
-                          check=True, timeout=60).stdout
+                          check=True, timeout=COMMAND_TIMEOUT_SECONDS).stdout
 
 
-def show(units):
-    text = output("systemctl", "--user", "show", "-p", PROPERTIES, "--timestamp=unix", "--", *units)
-    return [dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-            for block in text.strip().split("\n\n")]
+def show(name):
+    text = output("systemctl", "--user", "show", "-p", PROPERTIES, "--timestamp=unix", "--", name)
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
-def failed_units():
+def failed_names():
     listing = output("systemctl", "--user", "list-units", "--state=failed",
                      "--plain", "--no-legend", "--no-pager")
-    names = [line.split()[0] for line in listing.splitlines() if line.strip()]
-    return show(names) if names else []
+    return [line.split()[0] for line in listing.splitlines() if line.strip()]
 
 
 def reset_failed(name):
     output("systemctl", "--user", "reset-failed", "--", name)
-    return show([name])[0]["ActiveState"] != "failed"
+    return show(name)["ActiveState"] != "failed"
 
 
 VERBS = {"reset-failed": reset_failed}
@@ -109,6 +110,8 @@ def blocker(recipe, unit):
 
 def decide(rules, unit):
     """Return (recipe, None) to act, or (None, reason) to leave the unit."""
+    if unit["ActiveState"] != "failed":
+        return None, "no longer failed"
     for exclusion in rules["exclude"]:
         if matches(exclusion, unit):
             return None, f"excluded: {exclusion['reason']}"
@@ -123,7 +126,10 @@ def save_evidence(name):
     # The definition can hold a secret from --setenv; main() sets a private umask.
     sections = [output("systemctl", "--user", "show", "--", name),
                 output("systemctl", "--user", "cat", "--", name),
-                output("journalctl", "--user", "--unit", name, "--lines=50", "--no-pager")]
+                output("journalctl", "--user", "--unit", name, "--lines=50", "--no-pager",
+                       "--quiet")]
+    if not sections[-1].strip():
+        raise ValueError("no journal lines")
     path = STATE / "evidence" / f"{name}-{time.time_ns()}.txt"
     path.parent.mkdir(exist_ok=True)
     path.write_text("\n".join(sections))
@@ -132,7 +138,10 @@ def save_evidence(name):
 
 def log_action(**entry):
     entry = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), **entry}
-    with (STATE / "actions.jsonl").open("a") as log:
+    path = STATE / "actions.jsonl"
+    if path.exists() and path.stat().st_size >= LOG_MAX_BYTES:
+        path.replace(STATE / "actions.jsonl.1")
+    with path.open("a") as log:
         log.write(json.dumps(entry) + "\n")
 
 
@@ -140,32 +149,42 @@ def repair(recipe, name):
     entry = {"recipe": recipe["name"], "verb": recipe["verb"], "unit": name}
     try:
         entry["evidence"] = str(save_evidence(name))
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         log_action(**entry, result=f"no action: evidence not saved: {error}")
         return False
     try:
         cleared = VERBS[recipe["verb"]](name)
     except subprocess.SubprocessError as error:
-        log_action(**entry, result=f"action failed: {error}")
+        log_action(**entry, result=f"action or check failed: {error}")
         return False
     log_action(**entry, result="cleared" if cleared else "still failed")
     return cleared
 
 
+def examine(rules, name):
+    """Decide on one unit; a failing command skips that unit, not the run."""
+    try:
+        return decide(rules, show(name))
+    except (OSError, subprocess.SubprocessError) as error:
+        log_action(unit=name, result=f"skipped: {error}")
+        return None, f"skipped: {error}"
+
+
 def run(rules, dry_run):
     cleared, planned = Counter(), {}
-    for unit in failed_units():
-        recipe, reason = decide(rules, unit)
+    for unit in failed_names():
+        recipe, reason = examine(rules, unit)
         if recipe is None:
-            print(f"left {unit['Id']} ({reason})")
+            print(f"left {unit} ({reason})")
         elif dry_run:
-            planned.setdefault(recipe["name"], []).append(unit["Id"])
-        elif repair(recipe, unit["Id"]):
+            planned.setdefault(recipe["name"], []).append(unit)
+        elif repair(recipe, unit):
             cleared[recipe["name"]] += 1
         else:
-            print(f"left {unit['Id']} ({recipe['name']}: see actions.jsonl)")
+            print(f"left {unit} ({recipe['name']}: see actions.jsonl)")
     for name, units in planned.items():
-        log_action(recipe=name, units=units, result="dry run")
+        log_action(recipe=name, count=len(units), examples=units[:EXAMPLES_PER_RECIPE],
+                   result="dry run")
         print(f"{name}: would clear {len(units)}")
     for name, count in cleared.items():
         print(f"{name}: cleared {count}")
