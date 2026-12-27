@@ -1,0 +1,31 @@
+# Read by basement-repair. `verb` names a function in that script, never a command.
+# Patterns are regular expressions. An exclusion always wins over a recipe.
+
+[[recipe]]
+name = "chromium-scope-race"
+pattern = '^app-org\.chromium\.Chromium-\d+\.scope$'
+min_age_hours = 1
+journal = "No such process"
+verb = "reset-failed"
+
+[[recipe]]
+name = "old-transient"
+transient = true
+min_age_hours = 24
+verb = "reset-failed"
+
+[[exclude]]
+pattern = '^(?!run-|app-org\.chromium\.Chromium-)'
+transient = true
+reason = "a one-off that somebody named; its owner decides"
+review = 2027-03-01
+
+[[exclude]]
+pattern = '^session-miner-refresh\.'
+reason = "known failure with its own owner"
+review = 2027-02-01
+
+[[exclude]]
+pattern = '^(agent-chat|titan-factory|active-work)'
+reason = "a core service; never repaired by script"
+review = 2027-03-01

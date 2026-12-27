@@ -18,6 +18,7 @@
 .claude/skills/repo-rulesets/templates/outside-approval.json
 .claude/statusline-command.sh
 .claude/trusted-folders.txt
+.config/basement-repair/recipes.toml
 .config/claude-notify/env.age
 .config/environment.d/50-tmp-caches.conf
 .config/environment.d/60-docker-rootless.conf
@@ -29,8 +30,11 @@
 .config/systemd/user/agent-chat-burndown.service.d/10-mise-node.conf
 .config/systemd/user/agent-chat-seat-watchdog-pilot.service.d/10-mise-node.conf
 .config/systemd/user/agent-chat-seat-watchdog.service.d/10-mise-node.conf
+.config/systemd/user/app-org.chromium.Chromium-.scope.d/collect.conf
 .config/systemd/user/basement-health.service
 .config/systemd/user/basement-health.timer
+.config/systemd/user/basement-repair.service
+.config/systemd/user/basement-repair.timer
 .config/systemd/user/cache-evict-weekly.service
 .config/systemd/user/cache-evict-weekly.timer
 .config/systemd/user/claude-trust-sync.service
@@ -67,6 +71,7 @@
 .gitconfig
 .gitignore_global
 .local/bin/basement-health
+.local/bin/basement-repair
 .local/bin/basement-suite
 .local/bin/cache-evict-weekly
 .local/bin/claude-notify

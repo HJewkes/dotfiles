@@ -1,0 +1,10 @@
+[Unit]
+Description=BS-56 clear known-safe failed units every hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
