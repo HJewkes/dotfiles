@@ -21,13 +21,38 @@ is_account_command() {
   return 1
 }
 
+# Options that always take one value, from `claude --help`.
+takes_value() {
+  case "$1" in
+    --agent|--agents|--append-system-prompt|--autocompact|--debug-file|--effort|--environment) return 0 ;;
+    --fallback-model|--input-format|--json-schema|--max-budget-usd|--model|-n|--name) return 0 ;;
+    --output-format|--permission-mode|--permission-prompts|--plugin-dir|--plugin-url) return 0 ;;
+    --remote-control-session-name-prefix|--session-id|--setting-sources|--settings) return 0 ;;
+    --system-prompt|--system-prompt-snapshot) return 0 ;;
+  esac
+  return 1
+}
+
+# Options that take one value and then every word up to the next option.
+takes_list() {
+  case "$1" in
+    --add-dir|--allowedTools|--allowed-tools|--betas|--disallowedTools|--disallowed-tools) return 0 ;;
+    --file|--mcp-config|--tools) return 0 ;;
+  esac
+  return 1
+}
+
 # Sets LAUNCH_KIND (resume, continue, fallback or pick) and SESSION_ID.
-# A resume outranks the rest wherever it sits: its transcript lives in one account.
+#
+# An unknown option, or one whose value is optional, is read as taking none. If the
+# next word was its value and names a command, the launch lands on ~/.claude; the
+# other reading could run a real command against whichever account was picked.
 classify_launch() {
   LAUNCH_KIND=pick SESSION_ID=
-  if is_account_command "${1:-}"; then LAUNCH_KIND=fallback; return; fi
   while (( $# )); do
     case "$1" in
+      # Claude takes no options after --, but still runs a command named there.
+      --) is_account_command "${2:-}" && LAUNCH_KIND=fallback SESSION_ID=; return ;;
       -r|-pr|--resume) LAUNCH_KIND=resume SESSION_ID=${2:-}; return ;;
       --resume=*) LAUNCH_KIND=resume SESSION_ID=${1#*=}; return ;;
       -r?*) LAUNCH_KIND=resume SESSION_ID=${1#-r}; return ;;
@@ -36,8 +61,14 @@ classify_launch() {
       --session-id=*) SESSION_ID=${1#*=} ;;
       -h|--help|-v|--version|--bg|--background|--cloud|--cloud=*|--from-pr|--from-pr=*|--teleport|--teleport=*)
         [[ "$LAUNCH_KIND" == pick ]] && LAUNCH_KIND=fallback ;;
-      *) [[ "$LAUNCH_KIND" == pick ]] && is_account_command "$1" && LAUNCH_KIND=fallback ;;
     esac
+    if is_account_command "$1"; then LAUNCH_KIND=fallback SESSION_ID=; return; fi
+    if takes_value "$1"; then
+      shift
+    elif takes_list "$1"; then
+      shift
+      while [[ -n "${2:-}" && "$2" != -* ]]; do shift; done
+    fi
     shift
   done
 }
@@ -97,7 +128,18 @@ pick_dir() {
     add_file "login$i" "$dir/.credentials.json"
     add_file "usage$i" "$dir/status-cache/sessions/usage-poll.json"
   done
-  jq -nr "${JQ_ARGS[@]}" -f "$AUTO_ACCOUNT_LIB/pick-account.jq"
+  bounded_line jq -nr "${JQ_ARGS[@]}" -f "$AUTO_ACCOUNT_LIB/pick-account.jq"
+}
+
+# Prints a command's first line, or kills the command after a second without one.
+# macOS has no `timeout`, and bash 3.2 does not set $! for a process substitution,
+# so the command's own shell reports the pid.
+bounded_line() {
+  local pid= line=
+  {
+    IFS= read -r -t 1 pid && IFS= read -r -t 1 line || { [[ -n "$pid" ]] && kill -9 "$pid"; }
+  } < <(exec sh -c 'echo "$$"; exec "$@"' sh "$@")
+  printf '%s\n' "$line"
 }
 
 auto_config_dir() {

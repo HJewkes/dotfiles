@@ -29,7 +29,7 @@ def logged_in($keychain):
            else $login.refreshTokenExpiresAt == null or $login.refreshTokenExpiresAt > $now end)
   end;
 
-def used_pct: object | (.used_percentage // .used_pct) | numbers;
+def used_pct: object | (.used_percentage // .used_pct) | numbers | select(. >= 0);
 
 # A window the poller left out has not started. seven_day must be present.
 def fresh_reading:

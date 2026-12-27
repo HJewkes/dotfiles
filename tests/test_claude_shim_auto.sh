@@ -73,7 +73,7 @@ check "a named profile still resolves as before" 'picks beta'
 echo "# 2. Resume keeps its account"
 transcript beta some-project $UUID
 for args in "--resume $UUID" "-r $UUID" "--resume=$UUID" "-r$UUID" "--session-id $UUID" "--session-id=$UUID" \
-    "-p --resume $UUID update" "--session-id $OTHER --resume $UUID" "-p -- hello --resume $UUID"; do
+    "-p --resume $UUID update" "--session-id $OTHER --resume $UUID" "--model x --resume $UUID"; do
     launch ${=args}
     check "session kept on its account: ${args//$UUID/<uuid>}" 'picks beta'
 done
@@ -99,8 +99,30 @@ for flag in --continue -c -pc; do
     launch $flag
     check "$flag uses the newest transcript of this directory" 'picks alpha'
 done
-launch mcp add server -- tool -c file
-check "a -c that belongs to a command's own arguments is not a resume" 'falls_back'
+for args in "mcp add server -- tool -c file" "--debug mcp add server -- tool -c file" "mcp add server -c file" \
+    "--dangerously-skip-permissions mcp add server -- tool -c file" "--model x mcp add server -c file" \
+    "--session-id $OTHER mcp list" "-c mcp list"; do
+    launch ${=args}
+    check "a command ends the scan: ${args//$OTHER/<uuid>}" 'falls_back'
+done
+reset_home; transcript beta some-project $UUID; transcript beta $KEY $OTHER
+for args in "-p -- -c" "-p -- --resume $UUID" "-- --resume foo" "-p -- hello --resume $UUID"; do
+    launch ${=args}
+    check "words after -- are the prompt: ${args//$UUID/<uuid>}" 'picks alpha'
+done
+for args in "--add-dir config" "--add-dir $WORK config" "--name update" "-n update" "--append-system-prompt -c" \
+    "--append-system-prompt --resume" "--allowedTools Read mcp --model x" "--model"; do
+    launch ${=args}
+    check "an option's value is only a value: ${args//$WORK/<dir>}" 'picks alpha'
+done
+launch --add-dir "$WORK" -c
+check "an option after a list value is still an option" 'picks beta'
+for args in "--some-new-option mcp list" "--worktree mcp list" "-- mcp list"; do
+    launch ${=args}
+    check "an ambiguous command word falls back: $args" 'falls_back'
+done
+transcript default $KEY $UUID
+touch -t 202001010000 "$(dir_of default)/projects/$KEY/$UUID.jsonl"
 CWD="$WORK/sub" launch --continue
 check "--continue with no transcript here falls back" 'falls_back'
 
@@ -123,6 +145,14 @@ usage alpha 20 0 1000; launch
 check "a reading over 15 minutes old never wins" 'picks beta'
 usage alpha 20 0 800; launch
 check "a reading under 15 minutes old can win" 'picks alpha'
+for figure in -5 '"5"' null true '[]' nan; do
+    usage alpha $figure; launch
+    check "a seven_day figure of $figure never wins" 'picks beta'
+done
+for figure in -5 '"5"'; do
+    usage alpha 20 $figure; launch
+    check "a five_hour figure of $figure never wins" 'picks beta'
+done
 usage alpha 20; login alpha -10 -10; launch
 check "an expired refresh token is never picked" 'picks beta'
 login alpha -10 999; launch
@@ -173,6 +203,12 @@ mkdir -p "$TMP/nojq"
 for tool in bash dirname readlink head tr sh; do ln -sf "$(whence -p $tool)" "$TMP/nojq/$tool"; done
 GOT=$(in_home "PATH=$TMP/nojq" bash "$SHIM" | head -n1)
 check "a machine without jq falls back" 'falls_back'
+mkdir -p "$TMP/hungjq"
+printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 20\n' "$TMP/jq.pid" > "$TMP/hungjq/jq"; chmod +x "$TMP/hungjq/jq"
+started=$SECONDS; GOT=$(in_home "PATH=$TMP/hungjq:/usr/bin:/bin" bash "$SHIM" | head -n1); took=$((SECONDS - started))
+check "a hung jq falls back" 'falls_back'
+check "a hung jq holds the launch for about a second" '(( took <= 3 ))'
+check "a hung jq is not left running" '[[ -s "$TMP/jq.pid" ]] && ! kill -0 "$(cat "$TMP/jq.pid")" 2>/dev/null'
 GOT=$(in_home bash "$SHIM" -p "two words" "")
 check "arguments pass through and nothing else is printed" \
     '[[ $GOT == "$(dir_of alpha)${NL}arg:-p${NL}arg:two words${NL}arg:" ]]'
