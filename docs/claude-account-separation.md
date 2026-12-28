@@ -35,9 +35,9 @@ shim at launch. The shim lives at `~/.local/libexec/claude-shim/claude` and is
 symlinked to `/opt/homebrew/bin/claude`, which precedes the real
 `~/.local/bin/claude` on PATH.
 
-The shim is macOS only. On Linux no PATH directory precedes `~/.local/bin`
-without sudo, so chezmoi skips it there; `claude-profile <name>` still works
-per shell, but the baseline file is not read at launch.
+On Linux `.zshrc` puts `~/.local/libexec/claude-shim` ahead of `~/.local/bin`
+instead, so only interactive shells use the shim. Services and scripts that call
+`~/.local/bin/claude` choose their account themselves.
 
 Precedence, highest first:
 

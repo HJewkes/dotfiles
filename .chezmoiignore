@@ -51,9 +51,8 @@ Library
 # Reads the token from the macOS Keychain with BSD date/stat; without it the
 # status line shows usage as unknown.
 .claude/scripts/rate-limits.sh
-# The claude shim needs a PATH directory ahead of ~/.local/bin, which only
-# /opt/homebrew/bin provides.
-.local/libexec/claude-shim
+# Links the claude shim into /opt/homebrew/bin. On Linux .zshrc puts the shim's
+# own folder on PATH instead.
 install-claude-shim.sh
 {{ end }}
 
