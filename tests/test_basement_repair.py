@@ -18,6 +18,8 @@ SCRIPT = ROOT / "dot_local/bin/executable_basement-repair"
 RECIPES = ROOT / "dot_config/basement-repair/recipes.toml"
 SCOPE = "app-org.chromium.Chromium-1234.scope"
 AUTO = "run-p1234-i5678.service"
+LISTED = "made-up-listed.service"
+READ_ONLY = {"list-units", "show", "cat"}
 RACE = "Couldn't move process 1234 to requested cgroup: No such process"
 
 # Serves units.json, records every call, and drops a unit's failed state on reset-failed.
@@ -42,10 +44,16 @@ elif verb == "cat":
     if (home / "cat-fails").exists():
         sys.exit(1)
     print(f"# definition of {names[0]}")
+    if (home / "runs-meanwhile").exists():
+        units[names[0]]["ActiveState"] = "active"
+        store.write_text(json.dumps(units))
 elif verb == "reset-failed":
     if not (home / "reset-does-nothing").exists():
         del units[names[0]]
         store.write_text(json.dumps(units))
+elif verb == "start":
+    units[names[0]]["ActiveState"] = (home / "start-leads-to").read_text()
+    store.write_text(json.dumps(units))
 else:
     sys.exit(f"unexpected verb {verb}")
 """
@@ -74,17 +82,22 @@ class BasementRepair(unittest.TestCase):
         (self.home / "journal").write_text(RACE)
         (self.home / "broken").touch()
         (self.home / "journal-broken").touch()
+        (self.home / "units.json").write_text("{}")
+        (self.home / "start-leads-to").write_text("activating")
+        self.proc = self.home / "proc"
+        self.proc.mkdir()
 
-    def fail_unit(self, name, hours, transient="yes", cgroup=""):
+    def fail_unit(self, name, hours, transient="yes", cgroup="", state="failed"):
         store = self.home / "units.json"
-        units = json.loads(store.read_text()) if store.exists() else {}
-        units[name] = {"ActiveState": "failed", "Transient": transient, "ControlGroup": cgroup,
+        units = json.loads(store.read_text())
+        units[name] = {"ActiveState": state, "Transient": transient, "ControlGroup": cgroup,
                        "StateChangeTimestamp": f"@{int(time.time() - hours * 3600)}"}
         store.write_text(json.dumps(units))
 
     def run_script(self, *args):
         env = {"HOME": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}",
-               "BASEMENT_REPAIR_CGROUP_ROOT": str(self.home / "cgroup")}
+               "BASEMENT_REPAIR_CGROUP_ROOT": str(self.home / "cgroup"),
+               "BASEMENT_REPAIR_PROC_ROOT": str(self.proc)}
         return subprocess.run([sys.executable, str(SCRIPT), *args], env=env,
                               capture_output=True, text=True)
 
@@ -93,10 +106,45 @@ class BasementRepair(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
-    def resets(self):
+    def changes(self):
+        """Every systemctl call that is not read-only, as (verb, unit)."""
         calls = self.home / "calls"
-        lines = calls.read_text().splitlines() if calls.exists() else []
-        return [line.split()[-1] for line in lines if "reset-failed" in line]
+        words = [line.split() for line in calls.read_text().splitlines()] if calls.exists() else []
+        return [(call[1], call[-1]) for call in words if call[1] not in READ_ONLY]
+
+    def resets(self):
+        return [unit for verb, unit in self.changes() if verb == "reset-failed"]
+
+    def starts(self):
+        return [unit for verb, unit in self.changes() if verb == "start"]
+
+    def edit_recipes(self, old, new):
+        recipes = self.config / "recipes.toml"
+        text = recipes.read_text()
+        self.assertIn(old, text)
+        recipes.write_text(text.replace(old, new))
+
+    def list_for_start(self, *names):
+        self.edit_recipes("units = []", f"units = {json.dumps(names)}")
+
+    def fail_listed_unit(self, hours=2, **details):
+        self.list_for_start(LISTED)
+        self.fail_unit(LISTED, hours, transient="no", **details)
+
+    def age_last_start(self, hours):
+        path = self.state / "starts.json"
+        starts = json.loads(path.read_text())
+        starts[LISTED]["at"] -= hours * 3600
+        path.write_text(json.dumps(starts))
+
+    def add_process(self, pid=500, owner="400", parent=1, cwd="/made/up (deleted)", home=None):
+        process = self.proc / str(pid)
+        process.mkdir()
+        home = home or f"{self.home}/.cache/ac-test/run1"
+        (process / "environ").write_text(
+            f"TOKEN=made-up-secret\0AGENT_CHAT_EXIT_WITH_PID={owner}\0AGENT_CHAT_HOME={home}\0")
+        (process / "status").write_text(f"Name:\tnode\nPPid:\t{parent}\n")
+        (process / "cwd").symlink_to(cwd)
 
     def actions(self):
         return [json.loads(line) for line in (self.state / "actions.jsonl").read_text().splitlines()]
@@ -218,11 +266,141 @@ class BasementRepair(unittest.TestCase):
         self.assertIn("left made-up.service (no recipe)", self.repair())
         self.assertEqual(self.resets(), [])
 
-    def test_off_file_stops_every_action(self):
+    def test_off_file_stops_every_recipe(self):
         self.fail_unit(AUTO, hours=25)
+        self.fail_unit(SCOPE, hours=25)
+        self.fail_listed_unit()
+        self.add_process()
         (self.config / "off").touch()
+        self.assertEqual(self.repair(), "off file present: nothing done\n")
+        self.assertFalse((self.home / "calls").exists())
+        self.assertFalse(self.state.exists())
+        (self.config / "off").unlink()
+        shown = self.repair()
+        self.assertEqual(self.changes(), [("reset-failed", AUTO), ("reset-failed", SCOPE),
+                                          ("start", LISTED)])
+        self.assertIn("orphan-test-process: pid 500", shown)
+
+    def test_running_units_are_never_touched(self):
+        for state in ("active", "activating", "deactivating", "reloading"):
+            self.fail_unit(AUTO, hours=48, state=state)
+            self.fail_unit(SCOPE, hours=48, state=state)
+            self.repair()
+            self.assertEqual(self.changes(), [], state)
+
+    def test_unit_that_starts_running_while_evidence_is_saved_is_left_alone(self):
+        self.fail_unit(AUTO, hours=48)
+        self.fail_listed_unit()
+        (self.home / "runs-meanwhile").touch()
         self.repair()
-        self.assertEqual(self.resets(), [])
+        self.assertEqual(self.changes(), [])
+        self.assertEqual({a["result"] for a in self.actions()}, {"no action: no longer failed"})
+
+    def test_listed_unit_is_started_with_evidence_and_its_success_is_logged_later(self):
+        self.fail_listed_unit()
+        self.assertIn("start-again: started 1", self.repair())
+        self.assertEqual(self.changes(), [("start", LISTED)])
+        self.assertIn(" --no-block ", (self.home / "calls").read_text())
+        self.assertTrue(pathlib.Path(self.actions()[0]["evidence"]).exists())
+        self.repair()
+        self.assertEqual(len(self.actions()), 1)
+        self.fail_unit(LISTED, hours=0, transient="no", state="inactive")
+        self.repair()
+        self.repair()
+        self.assertEqual([a["result"] for a in self.actions()], ["started", "success"])
+
+    def test_second_start_inside_24_hours_is_refused_and_allowed_after(self):
+        self.fail_listed_unit()
+        self.repair()
+        self.fail_unit(LISTED, hours=2, transient="no")
+        self.age_last_start(hours=23)
+        self.assertIn("already started in the last 24 h", self.repair())
+        self.assertEqual(self.starts(), [LISTED])
+        self.assertEqual(self.actions()[-1]["result"], "failed again")
+        self.age_last_start(hours=2)
+        self.repair()
+        self.assertEqual(self.starts(), [LISTED, LISTED])
+
+    def test_start_whose_record_cannot_be_written_does_not_happen(self):
+        self.fail_listed_unit()
+        (self.state / "starts.json.new").mkdir(parents=True)
+        self.repair()
+        self.assertEqual(self.starts(), [])
+
+    def test_unreadable_start_record_blocks_starts_but_not_other_recipes(self):
+        self.fail_listed_unit()
+        self.fail_unit(AUTO, hours=25)
+        self.state.mkdir(parents=True)
+        (self.state / "starts.json").write_text("not json")
+        self.repair()
+        self.assertEqual(self.changes(), [("reset-failed", AUTO)])
+
+    def test_listed_unit_that_failed_half_an_hour_ago_is_not_started(self):
+        self.fail_listed_unit(hours=0.5)
+        self.repair()
+        self.assertEqual(self.changes(), [])
+
+    def test_only_an_exactly_listed_unit_is_started(self):
+        self.list_for_start(LISTED)
+        for name in ("made-up-listed.timer", "x-" + LISTED, "made-up-listed-2.service"):
+            self.fail_unit(name, hours=48, transient="no")
+        self.repair()
+        self.assertEqual(self.changes(), [])
+
+    def test_excluded_unit_is_not_started_even_when_listed(self):
+        self.list_for_start("agent-chat-x.service")
+        self.fail_unit("agent-chat-x.service", hours=48, transient="no")
+        self.repair()
+        self.assertEqual(self.changes(), [])
+
+    def test_shipped_recipes_start_nothing_yet(self):
+        self.fail_unit("cache-evict-weekly.service", hours=48, transient="no")
+        self.assertIn("left cache-evict-weekly.service (no recipe)", self.repair())
+        self.assertEqual(self.changes(), [])
+
+    def test_dry_run_starts_nothing_and_records_no_try(self):
+        self.fail_listed_unit()
+        self.assertIn("start-again: would start again 1", self.repair("--dry-run"))
+        self.assertEqual(self.changes(), [])
+        self.assertFalse((self.state / "starts.json").exists())
+
+    def test_start_recipe_without_a_safe_list_or_limit_is_refused(self):
+        self.fail_unit(LISTED, hours=48, transient="no")
+        original = (self.config / "recipes.toml").read_text()
+        for old, new in (("units = []", "pattern = 'made-up'"),
+                         ("units = []", f"units = '{LISTED}'"),
+                         ("min_hours_between = 24", "min_hours_between = 0"),
+                         ("min_hours_between = 24", "")):
+            (self.config / "recipes.toml").write_text(original)
+            self.edit_recipes(old, new)
+            self.assertNotEqual(self.run_script().returncode, 0, new or old)
+        self.assertEqual(self.changes(), [])
+
+    def test_orphan_is_reported_without_its_other_variables(self):
+        self.add_process()
+        self.assertIn("pid 500, owner 400 is gone (report only)", self.repair())
+        [action] = self.actions()
+        self.assertEqual((action["count"], action["result"]), (1, "report only"))
+        self.assertNotIn("made-up-secret", json.dumps(action))
+
+    def test_orphan_is_never_signalled(self):
+        victim = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(victim.wait)
+        self.addCleanup(victim.kill)
+        self.add_process(pid=victim.pid)
+        self.assertIn(f"pid {victim.pid}", self.repair())
+        self.assertIsNone(victim.poll())
+        self.assertEqual(self.changes(), [])
+
+    def test_process_that_misses_one_orphan_condition_is_not_reported(self):
+        (self.proc / "401").mkdir()
+        test_homes = f"{self.home}/.cache/ac-test"
+        for pid, details in enumerate((
+                {"owner": "401"}, {"owner": ""}, {"parent": 77}, {"cwd": "/made/up"},
+                {"home": "/made/up"}, {"home": test_homes},
+                {"home": f"{test_homes}/../real"}), start=600):
+            self.add_process(pid=pid, **details)
+        self.assertEqual(self.repair(), "")
 
     def test_dry_run_logs_the_plan_and_changes_nothing(self):
         units = [f"run-u{number}.service" for number in range(7)]
@@ -244,20 +422,18 @@ class BasementRepair(unittest.TestCase):
 
     def test_recipe_with_an_unknown_verb_is_refused(self):
         self.fail_unit(AUTO, hours=25)
-        recipes = self.config / "recipes.toml"
-        recipes.write_text(recipes.read_text().replace('"reset-failed"', '"rm -rf"'))
+        self.edit_recipes('"reset-failed"', '"rm -rf"')
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unknown verb", result.stderr)
         self.assertEqual(self.resets(), [])
 
     def test_no_failed_units_is_a_clean_run(self):
-        (self.home / "units.json").write_text("{}")
         self.assertEqual(self.repair(), "")
 
-    def test_service_runs_dry_until_slice_2(self):
+    def test_service_acts(self):
         service = ROOT / "dot_config/systemd/user/basement-repair.service"
-        self.assertIn("ExecStart=%h/.local/bin/basement-repair --dry-run\n", service.read_text())
+        self.assertIn("ExecStart=%h/.local/bin/basement-repair\n", service.read_text())
 
 
 if __name__ == "__main__":

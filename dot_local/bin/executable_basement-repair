@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""BS-56: clear failed user units that match a known-safe recipe.
+"""BS-56: clear or start again failed user units that match a known-safe recipe.
+
+Test processes that outlived their owner are only reported; nothing here sends a signal.
 
 Recipes and exclusions are in ~/.config/basement-repair/recipes.toml.
 Create ~/.config/basement-repair/off to stop every action.
@@ -19,6 +21,8 @@ from pathlib import Path
 CONFIG = Path.home() / ".config/basement-repair"
 STATE = Path.home() / ".local/state/basement-repair"
 CGROUP_ROOT = Path(os.environ.get("BASEMENT_REPAIR_CGROUP_ROOT", "/sys/fs/cgroup"))
+PROC_ROOT = Path(os.environ.get("BASEMENT_REPAIR_PROC_ROOT", "/proc"))
+TEST_HOMES = Path.home() / ".cache/ac-test"
 PROPERTIES = "Id,ActiveState,Transient,ControlGroup,StateChangeTimestamp"
 # The state change is stamped in whole seconds, just after the lines that explain it.
 JOURNAL_MARGIN_SECONDS = 5
@@ -45,10 +49,31 @@ def failed_names():
 
 def reset_failed(name):
     output("systemctl", "--user", "reset-failed", "--", name)
-    return show(name)["ActiveState"] != "failed"
+    return "still failed" if show(name)["ActiveState"] == "failed" else "cleared"
 
 
-VERBS = {"reset-failed": reset_failed}
+def load_starts():
+    path = STATE / "starts.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def save_starts(starts):
+    draft = STATE / "starts.json.new"
+    draft.write_text(json.dumps(starts))
+    draft.replace(STATE / "starts.json")
+
+
+def start_again(name):
+    # Recorded first, so a crash after the start cannot lead to a second one.
+    save_starts({**load_starts(), name: {"at": time.time(), "result": None}})
+    # A oneshot can run for an hour, so record_start_results() reads the result on a later run.
+    output("systemctl", "--user", "start", "--no-block", "--", name)
+    return "started"
+
+
+VERBS = {"reset-failed": reset_failed, "start": start_again}
+PLANS = {"reset-failed": "clear", "start": "start again"}
+DONE = {"cleared", "started"}
 
 
 def require(rule, *keys):
@@ -57,13 +82,23 @@ def require(rule, *keys):
         raise ValueError(f"{rule}: missing {', '.join(missing)}")
 
 
+def check_start_recipe(recipe):
+    require(recipe, "units", "min_hours_between")
+    if not isinstance(recipe["units"], list):
+        raise ValueError(f"{recipe['name']}: units must be a list of full unit names")
+    if recipe["min_hours_between"] < 1:
+        raise ValueError(f"{recipe['name']}: min_hours_between must be at least 1")
+
+
 def load_rules():
     rules = tomllib.loads((CONFIG / "recipes.toml").read_text())
     for recipe in rules["recipe"]:
         require(recipe, "name", "verb", "min_age_hours")
         if recipe["verb"] not in VERBS:
             raise ValueError(f"{recipe['name']}: unknown verb {recipe['verb']}")
-        if "pattern" not in recipe and "transient" not in recipe:
+        if recipe["verb"] == "start":
+            check_start_recipe(recipe)
+        elif "pattern" not in recipe and "transient" not in recipe:
             raise ValueError(f"{recipe['name']}: matches every unit")
     for exclusion in rules["exclude"]:
         require(exclusion, "pattern", "reason", "review")
@@ -72,6 +107,8 @@ def load_rules():
 
 def matches(rule, unit):
     if "transient" in rule and rule["transient"] != (unit["Transient"] == "yes"):
+        return False
+    if "units" in rule and unit["Id"] not in rule["units"]:
         return False
     return re.search(rule.get("pattern", ""), unit["Id"]) is not None
 
@@ -91,6 +128,11 @@ def failed_at(unit):
     return int(stamp[1:]) if stamp.startswith("@") else None
 
 
+def started_recently(recipe, name):
+    last = load_starts().get(name)
+    return last is not None and time.time() - last["at"] < recipe["min_hours_between"] * 3600
+
+
 def blocker(recipe, unit):
     """Why this recipe must not act on the unit now, or None."""
     since = failed_at(unit)
@@ -100,6 +142,8 @@ def blocker(recipe, unit):
         return f"failed under {recipe['min_age_hours']} h ago"
     if has_processes(unit):
         return "still has processes"
+    if recipe["verb"] == "start" and started_recently(recipe, unit["Id"]):
+        return f"already started in the last {recipe['min_hours_between']} h"
     if "journal" in recipe:
         lines = output("journalctl", "--user", "--unit", unit["Id"], "--no-pager", "--quiet",
                        "--since", f"@{since - JOURNAL_MARGIN_SECONDS}")
@@ -145,49 +189,105 @@ def log_action(**entry):
         log.write(json.dumps(entry) + "\n")
 
 
-def repair(recipe, name):
+def repair(rules, recipe, name):
     entry = {"recipe": recipe["name"], "verb": recipe["verb"], "unit": name}
     try:
         entry["evidence"] = str(save_evidence(name))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         log_action(**entry, result=f"no action: evidence not saved: {error}")
-        return False
+        return None
     try:
-        cleared = VERBS[recipe["verb"]](name)
-    except subprocess.SubprocessError as error:
-        log_action(**entry, result=f"action or check failed: {error}")
-        return False
-    log_action(**entry, result="cleared" if cleared else "still failed")
-    return cleared
+        # Saving takes time; the unit may have been started or changed meanwhile.
+        current, reason = decide(rules, show(name))
+        if current is not recipe:
+            result = f"no action: {reason or 'another recipe matches now'}"
+        else:
+            result = VERBS[recipe["verb"]](name)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        result = f"action or check failed: {error}"
+    log_action(**entry, result=result)
+    return result
 
 
 def examine(rules, name):
     """Decide on one unit; a failing command skips that unit, not the run."""
     try:
         return decide(rules, show(name))
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         log_action(unit=name, result=f"skipped: {error}")
         return None, f"skipped: {error}"
 
 
+def record_start_results():
+    """Log how each earlier start ended, once it has ended."""
+    try:
+        starts = load_starts()
+        for name, start in starts.items():
+            state = show(name)["ActiveState"] if start["result"] is None else "activating"
+            if state in ("active", "inactive", "failed"):
+                start["result"] = "failed again" if state == "failed" else "success"
+                save_starts(starts)
+                log_action(unit=name, verb="start", result=start["result"])
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log_action(verb="start", result=f"earlier starts not checked: {error}")
+
+
+def orphan(process):
+    """Describe a test process whose owner is gone, or return None."""
+    pairs = (item.partition("=") for item in
+             (process / "environ").read_bytes().decode(errors="replace").split("\0"))
+    # Only these two are kept: the rest of an environment can hold secrets.
+    wanted = {key: value for key, _, value in pairs
+              if key in ("AGENT_CHAT_EXIT_WITH_PID", "AGENT_CHAT_HOME")}
+    owner, home = wanted.get("AGENT_CHAT_EXIT_WITH_PID", ""), wanted.get("AGENT_CHAT_HOME", "")
+    if not re.fullmatch(r"[1-9][0-9]*", owner) or (PROC_ROOT / owner).exists():
+        return None
+    if TEST_HOMES not in Path(os.path.normpath(home)).parents:
+        return None
+    if not re.search(r"^PPid:\s+1$", (process / "status").read_text(), re.MULTILINE):
+        return None
+    if not os.readlink(process / "cwd").endswith(" (deleted)"):
+        return None
+    return {"pid": int(process.name), "owner": int(owner), "home": home}
+
+
+def report_orphans():
+    found = []
+    for process in PROC_ROOT.glob("[0-9]*"):
+        try:
+            found.append(orphan(process))
+        except OSError:
+            continue  # It ended meanwhile, or belongs to another user.
+    found = [entry for entry in found if entry]
+    if found:
+        log_action(recipe="orphan-test-process", count=len(found),
+                   examples=found[:EXAMPLES_PER_RECIPE], result="report only")
+    for entry in found:
+        print(f"orphan-test-process: pid {entry['pid']}, owner {entry['owner']} is gone"
+              " (report only)")
+
+
 def run(rules, dry_run):
-    cleared, planned = Counter(), {}
+    done, planned = Counter(), {}
+    if not dry_run:
+        record_start_results()
     for unit in failed_names():
         recipe, reason = examine(rules, unit)
         if recipe is None:
             print(f"left {unit} ({reason})")
         elif dry_run:
-            planned.setdefault(recipe["name"], []).append(unit)
-        elif repair(recipe, unit):
-            cleared[recipe["name"]] += 1
+            planned.setdefault((recipe["name"], recipe["verb"]), []).append(unit)
+        elif (result := repair(rules, recipe, unit)) in DONE:
+            done[recipe["name"], result] += 1
         else:
             print(f"left {unit} ({recipe['name']}: see actions.jsonl)")
-    for name, units in planned.items():
+    for (name, verb), units in planned.items():
         log_action(recipe=name, count=len(units), examples=units[:EXAMPLES_PER_RECIPE],
                    result="dry run")
-        print(f"{name}: would clear {len(units)}")
-    for name, count in cleared.items():
-        print(f"{name}: cleared {count}")
+        print(f"{name}: would {PLANS[verb]} {len(units)}")
+    for (name, result), count in done.items():
+        print(f"{name}: {result} {count}")
+    report_orphans()
 
 
 def main():
