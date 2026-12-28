@@ -101,6 +101,12 @@ install-kwin-mcp.sh
 .local/bin/basement-health
 .config/systemd/user/basement-health.service
 .config/systemd/user/basement-health.timer
+# Clears known-safe failed units on basement (BS-56).
+.local/bin/basement-repair
+.config/basement-repair
+.config/systemd/user/basement-repair.service
+.config/systemd/user/basement-repair.timer
+.config/systemd/user/app-org.chromium.Chromium-.scope.d
 # The host drift check reads the console checkout on basement (BS-29).
 .local/bin/env-drift-check
 .config/systemd/user/env-drift-check.service

@@ -65,6 +65,11 @@ install-kwin-mcp.sh
 .local/bin/basement-health
 .config/systemd/user/basement-health.service
 .config/systemd/user/basement-health.timer
+.local/bin/basement-repair
+.config/basement-repair
+.config/systemd/user/basement-repair.service
+.config/systemd/user/basement-repair.timer
+.config/systemd/user/app-org.chromium.Chromium-.scope.d
 .local/bin/env-drift-check
 .config/systemd/user/env-drift-check.service
 .config/systemd/user/env-drift-check.timer

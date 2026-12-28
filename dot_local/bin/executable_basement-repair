@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""BS-56: clear failed user units that match a known-safe recipe.
+
+Recipes and exclusions are in ~/.config/basement-repair/recipes.toml.
+Create ~/.config/basement-repair/off to stop every action.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import time
+import tomllib
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+CONFIG = Path.home() / ".config/basement-repair"
+STATE = Path.home() / ".local/state/basement-repair"
+CGROUP_ROOT = Path(os.environ.get("BASEMENT_REPAIR_CGROUP_ROOT", "/sys/fs/cgroup"))
+PROPERTIES = "Id,ActiveState,Transient,ControlGroup,StateChangeTimestamp"
+# The state change is stamped in whole seconds, just after the lines that explain it.
+JOURNAL_MARGIN_SECONDS = 5
+COMMAND_TIMEOUT_SECONDS = 20
+LOG_MAX_BYTES = 1_000_000
+EXAMPLES_PER_RECIPE = 5
+
+
+def output(*command):
+    return subprocess.run(command, capture_output=True, text=True, errors="replace",
+                          check=True, timeout=COMMAND_TIMEOUT_SECONDS).stdout
+
+
+def show(name):
+    text = output("systemctl", "--user", "show", "-p", PROPERTIES, "--timestamp=unix", "--", name)
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def failed_names():
+    listing = output("systemctl", "--user", "list-units", "--state=failed",
+                     "--plain", "--no-legend", "--no-pager")
+    return [line.split()[0] for line in listing.splitlines() if line.strip()]
+
+
+def reset_failed(name):
+    output("systemctl", "--user", "reset-failed", "--", name)
+    return show(name)["ActiveState"] != "failed"
+
+
+VERBS = {"reset-failed": reset_failed}
+
+
+def require(rule, *keys):
+    missing = [key for key in keys if key not in rule]
+    if missing:
+        raise ValueError(f"{rule}: missing {', '.join(missing)}")
+
+
+def load_rules():
+    rules = tomllib.loads((CONFIG / "recipes.toml").read_text())
+    for recipe in rules["recipe"]:
+        require(recipe, "name", "verb", "min_age_hours")
+        if recipe["verb"] not in VERBS:
+            raise ValueError(f"{recipe['name']}: unknown verb {recipe['verb']}")
+        if "pattern" not in recipe and "transient" not in recipe:
+            raise ValueError(f"{recipe['name']}: matches every unit")
+    for exclusion in rules["exclude"]:
+        require(exclusion, "pattern", "reason", "review")
+    return rules
+
+
+def matches(rule, unit):
+    if "transient" in rule and rule["transient"] != (unit["Transient"] == "yes"):
+        return False
+    return re.search(rule.get("pattern", ""), unit["Id"]) is not None
+
+
+def has_processes(unit):
+    if not unit["ControlGroup"]:
+        return False
+    events = CGROUP_ROOT / unit["ControlGroup"].lstrip("/") / "cgroup.events"
+    try:
+        return "populated 0" not in events.read_text()
+    except FileNotFoundError:
+        return False
+
+
+def failed_at(unit):
+    stamp = unit["StateChangeTimestamp"]
+    return int(stamp[1:]) if stamp.startswith("@") else None
+
+
+def blocker(recipe, unit):
+    """Why this recipe must not act on the unit now, or None."""
+    since = failed_at(unit)
+    if since is None:
+        return "failure time unknown"
+    if time.time() - since < recipe["min_age_hours"] * 3600:
+        return f"failed under {recipe['min_age_hours']} h ago"
+    if has_processes(unit):
+        return "still has processes"
+    if "journal" in recipe:
+        lines = output("journalctl", "--user", "--unit", unit["Id"], "--no-pager", "--quiet",
+                       "--since", f"@{since - JOURNAL_MARGIN_SECONDS}")
+        if recipe["journal"] not in lines:
+            return f"journal lacks {recipe['journal']!r}"
+    return None
+
+
+def decide(rules, unit):
+    """Return (recipe, None) to act, or (None, reason) to leave the unit."""
+    if unit["ActiveState"] != "failed":
+        return None, "no longer failed"
+    for exclusion in rules["exclude"]:
+        if matches(exclusion, unit):
+            return None, f"excluded: {exclusion['reason']}"
+    recipe = next((r for r in rules["recipe"] if matches(r, unit)), None)
+    if recipe is None:
+        return None, "no recipe"
+    reason = blocker(recipe, unit)
+    return (None, f"{recipe['name']}: {reason}") if reason else (recipe, None)
+
+
+def save_evidence(name):
+    # The definition can hold a secret from --setenv; main() sets a private umask.
+    sections = [output("systemctl", "--user", "show", "--", name),
+                output("systemctl", "--user", "cat", "--", name),
+                output("journalctl", "--user", "--unit", name, "--lines=50", "--no-pager",
+                       "--quiet")]
+    if not sections[-1].strip():
+        raise ValueError("no journal lines")
+    path = STATE / "evidence" / f"{name}-{time.time_ns()}.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("\n".join(sections))
+    return path
+
+
+def log_action(**entry):
+    entry = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), **entry}
+    path = STATE / "actions.jsonl"
+    if path.exists() and path.stat().st_size >= LOG_MAX_BYTES:
+        path.replace(STATE / "actions.jsonl.1")
+    with path.open("a") as log:
+        log.write(json.dumps(entry) + "\n")
+
+
+def repair(recipe, name):
+    entry = {"recipe": recipe["name"], "verb": recipe["verb"], "unit": name}
+    try:
+        entry["evidence"] = str(save_evidence(name))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log_action(**entry, result=f"no action: evidence not saved: {error}")
+        return False
+    try:
+        cleared = VERBS[recipe["verb"]](name)
+    except subprocess.SubprocessError as error:
+        log_action(**entry, result=f"action or check failed: {error}")
+        return False
+    log_action(**entry, result="cleared" if cleared else "still failed")
+    return cleared
+
+
+def examine(rules, name):
+    """Decide on one unit; a failing command skips that unit, not the run."""
+    try:
+        return decide(rules, show(name))
+    except (OSError, subprocess.SubprocessError) as error:
+        log_action(unit=name, result=f"skipped: {error}")
+        return None, f"skipped: {error}"
+
+
+def run(rules, dry_run):
+    cleared, planned = Counter(), {}
+    for unit in failed_names():
+        recipe, reason = examine(rules, unit)
+        if recipe is None:
+            print(f"left {unit} ({reason})")
+        elif dry_run:
+            planned.setdefault(recipe["name"], []).append(unit)
+        elif repair(recipe, unit):
+            cleared[recipe["name"]] += 1
+        else:
+            print(f"left {unit} ({recipe['name']}: see actions.jsonl)")
+    for name, units in planned.items():
+        log_action(recipe=name, count=len(units), examples=units[:EXAMPLES_PER_RECIPE],
+                   result="dry run")
+        print(f"{name}: would clear {len(units)}")
+    for name, count in cleared.items():
+        print(f"{name}: cleared {count}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="log the plan, change nothing")
+    args = parser.parse_args()
+    if (CONFIG / "off").exists():
+        print("off file present: nothing done")
+        return
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another run holds the lock: nothing done")
+            return
+        run(load_rules(), args.dry_run)
+
+
+if __name__ == "__main__":
+    main()
