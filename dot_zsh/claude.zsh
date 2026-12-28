@@ -60,7 +60,7 @@ claude-profile() {
     baseline)
       if [[ -z ${2:-} ]]; then
         _claude_profile_baseline
-      elif [[ $2 != default && ! -d $CLAUDE_PROFILE_ROOT/$2 ]]; then
+      elif [[ $2 != (default|auto) && ! -d $CLAUDE_PROFILE_ROOT/$2 ]]; then
         print -u2 -r -- "claude-profile: no profile named '$2' under $CLAUDE_PROFILE_ROOT"
         return 1
       else
@@ -68,14 +68,15 @@ claude-profile() {
         print -r -- "$2" > "$CLAUDE_BASELINE_FILE"
         print -r -- "baseline: $2"
       fi ;;
-    default)
+    default|auto)
       # Unsetting alone would hand launches back to the baseline, so pin this
-      # shell to ~/.claude explicitly.
+      # shell explicitly. Neither name is a profile directory: `default` is
+      # ~/.claude and `auto` is resolved by the shim at each launch.
       unset CLAUDE_CONFIG_DIR
-      export CLAUDE_DEFAULT_PROFILE=default
-      print -r -- "default" ;;
+      export CLAUDE_DEFAULT_PROFILE=$name
+      print -r -- "$name" ;;
     -h|--help)
-      print -r -- "usage: claude-profile [<name>|default|list|baseline [<name>|default]]" ;;
+      print -r -- "usage: claude-profile [<name>|default|auto|list|baseline [<name>|default|auto]]" ;;
     *)
       _claude_profile_link "$CLAUDE_PROFILE_ROOT/$name" || return 1
       export CLAUDE_CONFIG_DIR="$CLAUDE_PROFILE_ROOT/$name"

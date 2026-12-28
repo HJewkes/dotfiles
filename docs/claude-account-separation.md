@@ -42,7 +42,8 @@ per shell, but the baseline file is not read at launch.
 Precedence, highest first:
 
 1. `CLAUDE_CONFIG_DIR` already set — `aw` sets it from an initiative's brief.
-2. `CLAUDE_DEFAULT_PROFILE` in the environment; `default` means `~/.claude`.
+2. `CLAUDE_DEFAULT_PROFILE` in the environment; `default` means `~/.claude`
+   and `auto` picks an account (below).
 3. The baseline file.
 4. `~/.claude`.
 
@@ -53,7 +54,35 @@ claude-profile                    # effective profile for this shell
 claude-profile baseline           # show the machine-wide baseline
 claude-profile baseline default   # revert after the weekly reset
 claude-profile default            # pin just this shell to ~/.claude
+claude-profile baseline auto      # pick an account at each launch
 ```
+
+#### The `auto` profile
+
+With `auto` as the profile name, the shim chooses at each launch:
+
+- **New session:** the logged-in account with the lowest `seven_day` use, with both
+  windows under agent-chat's `accountRotation.ceilingPct` (90 when unset) and not in
+  its `exclude` list. Dirs that share a login count once. The default account's
+  login is never picked at 80% weekly use or more, because it has paid overage.
+  Equal accounts are split by lower `five_hour` use, then by profile name.
+- **Resume, `--continue`, or a `--session-id` that has a transcript:** the account
+  holding the transcript. A `--session-id` without one is a new session.
+- **Everything else:** `~/.claude`. That covers account and install commands, the bare
+  resume picker, an unknown resume id, `--bg`, `--cloud`, `--teleport`, `--from-pr`,
+  unreadable data, and any case where no account qualifies.
+
+Accounts that trust the current directory come first. If none of them qualifies,
+`~/.claude` is used when it trusts the directory and a fresh reading puts it under 80%
+weekly use and under the `five_hour` ceiling. Otherwise the best account is used and
+claude shows its trust prompt. The shim never writes to a `.claude.json`.
+
+Usage comes from `status-cache/sessions/usage-poll.json` in each config dir, written
+by the `anthropic-account` poller. A reading over 15 minutes old is ignored, so a
+machine without that poller always gets `~/.claude`.
+
+A program that unsets `CLAUDE_CONFIG_DIR` to mean the default account must also set
+`CLAUDE_DEFAULT_PROFILE=default`, or `auto` applies to its launch.
 
 #### Why a shim and not a shell export
 
