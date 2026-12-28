@@ -1,8 +1,8 @@
 [Unit]
-Description=BS-56 clear known-safe failed units (dry run: logs the plan only)
+Description=BS-56 clear known-safe failed units
 
 [Service]
 Type=oneshot
 Nice=10
 TimeoutStartSec=600
-ExecStart=%h/.local/bin/basement-repair --dry-run
+ExecStart=%h/.local/bin/basement-repair

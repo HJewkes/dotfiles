@@ -14,6 +14,15 @@ transient = true
 min_age_hours = 24
 verb = "reset-failed"
 
+[[recipe]]
+# Full unit names only, each one checked to be safe to run twice.
+# Empty for now: the one candidate, cache-evict-weekly.service, cannot succeed until BS-57 is fixed.
+name = "start-again"
+units = []
+min_age_hours = 1
+min_hours_between = 24
+verb = "start"
+
 [[exclude]]
 # Only the names systemd-run and Chromium generate themselves are not "named".
 pattern = '^(?!(run-(p\d+-i\d+|u\d+|r[0-9a-f]{32})\.[a-z]+|app-org\.chromium\.Chromium-\d+\.scope)$)'
