@@ -16,3 +16,7 @@ eval "$(starship init zsh)"
 
 # Hermes Agent command
 export PATH="$HOME/.local/bin:$PATH"
+{{ if ne .chezmoi.os "darwin" }}
+# Ahead of ~/.local/bin, so the shim picks the account before the real claude runs.
+export PATH="$HOME/.local/libexec/claude-shim:$PATH"
+{{ end -}}
