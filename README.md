@@ -95,3 +95,14 @@ chezmoi apply                # Apply changes to home dir
 chezmoi diff                 # Preview pending changes
 chezmoi update               # Pull latest from GitHub and apply
 ```
+
+## Reopen Claude tabs after a reboot (macOS)
+
+`dev.hjewkes.iterm-claude-tabs` snapshots the Claude sessions open in iTerm tabs
+every 10 minutes. `iterm-claude-tabs restore` reopens the last set saved before
+the current boot, and `iterm-claude-tabs list` shows older snapshots. launchd
+loads a newly applied agent at the next login; to start it sooner:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.hjewkes.iterm-claude-tabs.plist
+```
