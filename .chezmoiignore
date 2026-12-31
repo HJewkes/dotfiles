@@ -78,6 +78,8 @@ install-kwin-mcp.sh
 {{ if ne .chezmoi.os "darwin" }}
 # Opens the basement console sign-in page in this Mac's browser.
 .local/bin/console-login
+# Saves and restores Claude sessions in iTerm tabs.
+.local/bin/iterm-claude-tabs
 {{ end }}
 
 {{ if not (has "factory-host" $roles) }}
