@@ -85,6 +85,9 @@
 .local/bin/root-avail-alarm
 .local/bin/titan-console-login-link
 .local/bin/tmp-inode-alarm
+.local/libexec/claude-shim/auto-account.sh
+.local/libexec/claude-shim/claude
+.local/libexec/claude-shim/pick-account.jq
 .local/share/kwin-mcp/requirements.txt
 .local/share/kwin-mcp/scrubbed-env.sh
 .secrets.zsh.age

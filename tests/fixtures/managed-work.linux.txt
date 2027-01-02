@@ -42,6 +42,9 @@
 .local/bin/clean-gone-branches
 .local/bin/dockerd-rootless.sh
 .local/bin/node-compile-cache-gc
+.local/libexec/claude-shim/auto-account.sh
+.local/libexec/claude-shim/claude
+.local/libexec/claude-shim/pick-account.jq
 .secrets.zsh.age
 .zsh/aliases.zsh
 .zsh/claude.zsh
